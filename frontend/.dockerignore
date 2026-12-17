@@ -1,0 +1,15 @@
+**
+!Dockerfile
+!package.json
+!package-lock.json
+!index.html
+!vite.config.js
+!tailwind.config.js
+!postcss.config.js
+!nginx.conf
+!src/
+src/**
+!src/Platform.jsx
+!src/main.jsx
+!src/platform.css
+!src/styles.css
