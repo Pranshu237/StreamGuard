@@ -1,0 +1,14 @@
+**
+!Dockerfile
+!requirements.txt
+!benchmark.py
+!config.py
+!contracts.py
+!main.py
+!migrate.sql
+!observability.py
+!pipeline.py
+!test_config.py
+!test_v2.py
+!test_validation.py
+!validation.py
