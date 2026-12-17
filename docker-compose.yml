@@ -1,0 +1,124 @@
+name: streamguard
+
+x-health: &health
+  interval: 5s
+  timeout: 5s
+  retries: 24
+  start_period: 15s
+
+services:
+  kafka:
+    image: apache/kafka:3.7.0
+    restart: unless-stopped
+    environment:
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_NUM_PARTITIONS: 4
+      KAFKA_LOG_RETENTION_HOURS: 24
+      KAFKA_LOG_RETENTION_BYTES: 536870912
+      KAFKA_LOG_SEGMENT_BYTES: 33554432
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      <<: *health
+      interval: 15s
+      timeout: 12s
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "kafka:9092", "--list"]
+
+  postgres:
+    image: postgres:16-alpine
+    entrypoint: ["/bin/sh", "/usr/local/bin/streamguard-db.sh"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: streamguard
+      POSTGRES_DB: streamguard
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - db-auth:/run/streamguard
+      - ./database/start.sh:/usr/local/bin/streamguard-db.sh:ro
+      - ./database/init.sql:/docker-entrypoint-initdb.d/01-streamguard.sql:ro
+    healthcheck:
+      <<: *health
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U streamguard -d streamguard"]
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      <<: *health
+      test: ["CMD", "redis-cli", "ping"]
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    volumes:
+      - db-auth:/run/streamguard:ro
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      POSTGRES_PASSWORD_FILE: /run/streamguard/db-password
+      DEDUP_SECONDS: ${DEDUP_SECONDS:-300}
+      WINDOW_SIZE: ${WINDOW_SIZE:-500}
+      Z_THRESHOLD: ${Z_THRESHOLD:-4.5}
+      MAX_SKEW_SECONDS: ${MAX_SKEW_SECONDS:-300}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+    depends_on:
+      kafka: {condition: service_healthy}
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=3)"]
+
+  producer:
+    build: ./producer
+    restart: unless-stopped
+    init: true
+    environment:
+      EVENTS_PER_SECOND: ${EVENTS_PER_SECOND:-100}
+    depends_on:
+      kafka: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      backend: {condition: service_healthy}
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health',timeout=3)"]
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:80"
+    depends_on:
+      backend: {condition: service_healthy}
+      producer: {condition: service_healthy}
+    healthcheck:
+      <<: *health
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+
+volumes:
+  kafka-data:
+  pg-data:
+  db-auth:
+  redis-data:
